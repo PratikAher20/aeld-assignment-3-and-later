@@ -1,4 +1,9 @@
 #include "systemcalls.h"
+#include <sys/types.h>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+#include <stdlib.h>
 
 /**
  * @param cmd the command to execute with system()
@@ -17,7 +22,16 @@ bool do_system(const char *cmd)
  *   or false() if it returned a failure
 */
 
-    return true;
+    int ret = system(cmd);
+
+    // if (WIFSIGNALED(ret) && (WTERMSIG(ret) == SIGINT || WTERMSIG(ret) == SIGQUIT))
+    //     break;
+    if(ret == -1){
+        return false;
+    }else{
+        return true;
+    }
+
 }
 
 /**
@@ -46,8 +60,7 @@ bool do_exec(int count, ...)
     }
     command[count] = NULL;
     // this line is to avoid a compile warning before your implementation is complete
-    // and may be removed
-    command[count] = command[count];
+    // and may be removed    
 
 /*
  * TODO:
@@ -59,9 +72,36 @@ bool do_exec(int count, ...)
  *
 */
 
+    pid_t pid = fork();
+
+    if (pid < 0) {
+        perror("Fork failed");  // If fork() returns -1
+        return false;
+    }
+    else if (pid == 0) {    // Within child process
+        int ret = execv(command[0], command);
+        if(ret == -1){
+            perror("Execv failed"); // Should not be executed in case of execv success
+            exit(EXIT_FAILURE); // Terminate child immediately
+        }
+    }
+
+    // Within Parent's Process
+    int status;
+    int wait_ret = wait(&status);   //Keeps waiting for child to terminate
+    if(wait_ret == -1){
+        return false;
+    }
+
+    // Child exited normally and exit code is not 0
+    if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+        return false;
+    }
+
     va_end(args);
 
     return true;
+    
 }
 
 /**
@@ -93,7 +133,34 @@ bool do_exec_redirect(const char *outputfile, int count, ...)
  *
 */
 
+    int pid;
+    switch (pid = fork())
+    {
+        case -1:
+        perror("fork failed");
+        return false;
+        
+        case 0:
+            int fd = open(outputfile, O_WRONLY|O_TRUNC|O_CREAT, 0644);
+            if (fd < 0) { perror("open file failed"); exit(EXIT_FAILURE);}
+            dup2(fd, STDOUT_FILENO); // Redirect fd of outputfile to standard output file numner
+            close(fd);
+
+            execv(command[0], command);
+            perror("exec failed");
+            exit(EXIT_FAILURE);
+        
+        default:
+            int status;
+            wait(&status);
+
+            if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+                return false;
+            }
+    }
+
     va_end(args);
 
     return true;
+       
 }
