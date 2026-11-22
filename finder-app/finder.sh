@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/sh
 num_files=0
 
 if [ "$#" -eq 2 ]; then
