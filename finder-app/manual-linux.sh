@@ -93,18 +93,18 @@ ${CROSS_COMPILE}readelf -a bin/busybox | grep "Shared library"
 
 # TODO: Add library dependencies to rootfs
 
-SYSROOT_LIB_PATH=/home/pratik/Documents/Coursera/Linux_Course/Arm_Toolchain/Installation_Folder/arm-gnu-toolchain-13.3.rel1-x86_64-aarch64-none-linux-gnu/aarch64-none-linux-gnu/libc/lib/
+# SYSROOT_LIB_PATH=/home/pratik/Documents/Coursera/Linux_Course/Arm_Toolchain/Installation_Folder/arm-gnu-toolchain-13.3.rel1-x86_64-aarch64-none-linux-gnu/aarch64-none-linux-gnu/libc/lib/
 OUTDIR_LIB_PATH="${OUTDIR}/rootfs/lib/"
 
-SYSROOT_LIB64_PATH=/home/pratik/Documents/Coursera/Linux_Course/Arm_Toolchain/Installation_Folder/arm-gnu-toolchain-13.3.rel1-x86_64-aarch64-none-linux-gnu/aarch64-none-linux-gnu/libc/lib64/
+# SYSROOT_LIB64_PATH=/home/pratik/Documents/Coursera/Linux_Course/Arm_Toolchain/Installation_Folder/arm-gnu-toolchain-13.3.rel1-x86_64-aarch64-none-linux-gnu/aarch64-none-linux-gnu/libc/lib64/
 OUTDIR_LIB64_PATH="${OUTDIR}/rootfs/lib64/"
 
 # Program Interpreter
-cp "${SYSROOT_LIB_PATH}/ld-linux-aarch64.so.1" ${OUTDIR_LIB_PATH}
+cp "${FINDER_APP_DIR}/ld-linux-aarch64.so.1" ${OUTDIR_LIB_PATH}
 # Libraries in lib64
-cp "${SYSROOT_LIB64_PATH}/libm.so.6" ${OUTDIR_LIB64_PATH}
-cp "${SYSROOT_LIB64_PATH}/libresolv.so.2" ${OUTDIR_LIB64_PATH}
-cp "${SYSROOT_LIB64_PATH}/libc.so.6" ${OUTDIR_LIB64_PATH}
+cp "${FINDER_APP_DIR}/libm.so.6" ${OUTDIR_LIB64_PATH}
+cp "${FINDER_APP_DIR}/libresolv.so.2" ${OUTDIR_LIB64_PATH}
+cp "${FINDER_APP_DIR}/libc.so.6" ${OUTDIR_LIB64_PATH}
 
 # TODO: Make device nodes
 cd "${OUTDIR}/rootfs/"
