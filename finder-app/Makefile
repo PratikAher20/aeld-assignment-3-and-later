@@ -7,8 +7,8 @@ default:
 	gcc writer.o -o writer	
 
 CROSS_COMPILE:
-	$(CROSS_COMPILE)gcc -g -Wall writer.c -o writer.o
-	$(CROSS_COMPILE)gcc writer.o -o writer
+	$(CROSS_COMPILE)gcc -g -Wall -Werror -c writer.c -o writer.o
+	$(CROSS_COMPILE)gcc -Wall -Werror -g writer.o -o writer
 
 clean:
 	rm ./writer -f *.o
