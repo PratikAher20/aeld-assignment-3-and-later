@@ -1,5 +1,7 @@
 #include <stdbool.h>
 #include <pthread.h>
+#include <unistd.h>
+
 
 /**
  * This structure should be dynamically allocated and passed as
@@ -20,6 +22,10 @@ struct thread_data{
      * if an error occurred.
      */
     bool thread_complete_success;
+    unsigned int wait_to_obtain_ms;
+    unsigned int wait_to_release_ms;
+    pthread_mutex_t* mutex;
+    pthread_t* thread;
 };
 
 
