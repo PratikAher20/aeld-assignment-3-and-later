@@ -61,10 +61,10 @@ for i in $( seq 1 $NUMFILES)
 do
 	# ./writer.sh "$WRITEDIR/${username}$i.txt" "$WRITESTR"
 	touch $WRITEDIR/${username}$i.txt
-	./writer "$WRITEDIR/${username}$i.txt" "$WRITESTR"
+	writer "$WRITEDIR/${username}$i.txt" "$WRITESTR"
 done
 
-OUTPUTSTRING=$(./finder.sh "$WRITEDIR" "$WRITESTR")
+OUTPUTSTRING=$(finder.sh "$WRITEDIR" "$WRITESTR")
 
 # Writing output of finder command in /tmp/assignment4-result.txt for buildroot assignment
 echo ${OUTPUTSTRING} > /tmp/assignment4-result.txt
