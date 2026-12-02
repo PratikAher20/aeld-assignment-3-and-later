@@ -1,27 +1,27 @@
 
-NC = gcc
+# NC = gcc
 
 # CC ?= aarch64-none-linux-gnu-gcc
-CCFLAGS ?= -Wall -Werror -g
-LDFLAGS ?= -Wall -Werror -g
+# CCFLAGS ?= -Wall -Werror -g
+# LDFLAGS ?= -Wall -Werror -g
 
 # For Assignment 5 Part 1 (Only Native Compilation)
-default: aesdsocket
+# default: aesdsocket
 
 
-all: aesdsocket, aesdsocket_native
-
-aesdsocket_cc.o: aesdsocket.c
-	$(CC) $(CCFLAGS) -c aesdsocket_cc.c -o aesdsocket_cc.o
-
-aesdsocket_cc: aesdsocket.o
-	$(CC) $(LDFLAGS) aesdsocket_cc.o -o aesdsocket_cc
+all: aesdsocket
 
 aesdsocket.o: aesdsocket.c
-	$(NC) $(CCFLAGS) -c aesdsocket.c -o aesdsocket.o
+	$(CC) $(CCFLAGS) -c aesdsocket.c -o aesdsocket.o
 
 aesdsocket: aesdsocket.o
-	$(NC) $(LDFLAGS) aesdsocket.o -o aesdsocket
+	$(CC) $(LDFLAGS) aesdsocket.o -o aesdsocket
+
+# aesdsocket.o: aesdsocket.c
+# 	$(NC) $(CCFLAGS) -c aesdsocket.c -o aesdsocket.o
+
+# aesdsocket: aesdsocket.o
+# 	$(NC) $(LDFLAGS) aesdsocket.o -o aesdsocket
 
 clean:
-	rm -f aesdsocket_cc.o aesdsocket_cc aesdsocket aesdsocket.o
+	rm -f aesdsocket aesdsocket.o
