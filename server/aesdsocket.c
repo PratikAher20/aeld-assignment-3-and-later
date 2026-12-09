@@ -10,10 +10,265 @@
 #include <sys/signal.h>
 #include <stdbool.h>
 #include <sys/stat.h>
+#include <pthread.h>
+#include <errno.h>
+#include "queue.h"
+
+#define BUF_SIZE 1024
+
+struct client_node{
+    pthread_t tid;
+    int client_fd;
+    struct sockaddr client_addr;
+    socklen_t addr_len;
+    bool completed;
+    SLIST_ENTRY(client_node) entries;
+};
+
+SLIST_HEAD(client_slist_head, client_node);
+
+static struct client_slist_head head;
+static pthread_mutex_t list_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t done_cond = PTHREAD_COND_INITIALIZER;
+static bool server_stopping = false;
+
+pthread_t timer_tid;
+pthread_t reaper_tid;
+
+static void list_add(struct client_node *node) {
+    pthread_mutex_lock(&list_mutex);
+    SLIST_INSERT_HEAD(&head, node, entries);
+    pthread_mutex_unlock(&list_mutex);
+}
+
+int total_num_bytes=0;
+
+void* timer_thread_fn(void *){
+
+    char out_str[80];
+    struct tm timeinfo;
+
+    time_t t, t_temp;
+    struct tm *tmp;
+
+    while(!server_stopping){
+
+        pthread_mutex_lock(&list_mutex);
+
+        int fd = open("/var/tmp/aesdsocketdata", O_RDWR | O_CREAT | O_APPEND, 0644);
+        if(fd == -1){
+            pthread_mutex_unlock(&list_mutex);
+            return NULL;
+        }
+
+        t = time(NULL);
+        t_temp = t;
+        // printf("Current time %ld\n", t);
+        tmp = localtime_r(&t, &timeinfo);
+        if (tmp == NULL) {
+            perror("localtime");
+            exit(EXIT_FAILURE);
+        }
+
+        int num_byte_ret = strftime(out_str, sizeof(out_str), "timestamp:%a, %d %b %Y %T\n", &timeinfo);
+    
+        if(num_byte_ret == 0){
+            fprintf(stderr, "strftime returned 0");
+            exit(EXIT_FAILURE);
+        }
+
+        int written_bytes = write(fd, out_str, num_byte_ret);
+
+        if(written_bytes > 0){
+            total_num_bytes += (int)written_bytes;
+        }
+
+        close(fd);
+        
+        pthread_mutex_unlock(&list_mutex);
+
+        // do
+        // {
+        //     t = time(NULL);
+        // } while (t - t_temp < 10);
+
+        for(int i=0; i<10 && !server_stopping; i++) sleep(1);
+
+        
+    }
+
+    return NULL;
+
+}
+
+static void *handle_client(void *arg) {
+    struct client_node *node = (struct client_node *)arg;
+    // char buffer[BUF_SIZE];
+
+    // struct sockaddr client_addr;
+    // socklen_t addr_size;
+    // addr_size = sizeof(client_addr);
+
+    char client_IP[16] = {0};
+    socklen_t client_IP_len;
+    client_IP_len = sizeof(client_IP);
+
+    char *buff;
+    int total_capacity_size = 2048;
+
+    int num_bytes_Rx =0;
+    // int packet_bytes=0;
+    // int total_num_bytes=0;
+
+
+    // ssize_t bytes_read;
+    // while ((bytes_read = recv(node->client_fd, buffer, sizeof(buffer) - 1, 0)) > 0) {
+    //     buffer[bytes_read] = '\0';
+    //     send(node->client_fd, buffer, (size_t)bytes_read, 0);
+    // }
+
+    // close(node->client_fd);
+    // node->client_fd = -1;
+
+    getnameinfo((struct sockaddr*)&(node->client_addr), node->addr_len, client_IP, client_IP_len, NULL, 0, NI_NUMERICHOST);
+
+    syslog(LOG_DEBUG, "Accepted connection from %s", client_IP);
+
+    buff = (char*) malloc(total_capacity_size);
+
+
+    pthread_mutex_lock(&list_mutex);
+    int fd = open("/var/tmp/aesdsocketdata", O_RDWR | O_CREAT | O_APPEND, 0644);
+    if(fd == -1){
+        free(buff);
+        pthread_mutex_unlock(&list_mutex);
+        node->completed = true;
+        pthread_cond_signal(&done_cond);
+        close(node->client_fd);
+        return NULL;
+    }
+
+    // total_num_bytes = 0;
+
+    while(1){
+
+        num_bytes_Rx = 0;
+
+        num_bytes_Rx = recv(node->client_fd, (void *) buff, 1024, 0); 
+
+        if(num_bytes_Rx == 0 | num_bytes_Rx == -1){
+            free(buff);
+            break;
+        }
+
+        total_num_bytes += num_bytes_Rx;
+
+        if(total_num_bytes > total_capacity_size){
+            char *temp = (char *) realloc(buff, total_capacity_size + 2048);
+            if(temp == NULL){
+                free(buff);
+                exit(1);
+            }
+            total_capacity_size += 2048;
+            buff = temp;
+        }
+
+        write(fd, buff, num_bytes_Rx);  
+
+        if(buff[num_bytes_Rx-1] == '\n'){
+            free(buff);
+            break;
+        }
+
+
+    }
+
+
+    close(fd);
+    pthread_mutex_unlock(&list_mutex);
+
+
+    pthread_mutex_lock(&list_mutex);
+
+    int fd_r = open("/var/tmp/aesdsocketdata", O_RDONLY);
+    if (fd_r == -1) {
+        node->completed = true;
+        pthread_cond_signal(&done_cond);
+        pthread_mutex_unlock(&list_mutex);
+        close(node->client_fd);
+        return NULL;
+    }
+
+    char read_buf[BUF_SIZE];
+    ssize_t bytes_read;
+    while ((bytes_read = read(fd_r, read_buf, sizeof(read_buf))) > 0) {
+        ssize_t total_sent = 0;
+        while (total_sent < bytes_read) {
+            ssize_t sent = send(node->client_fd,
+                                read_buf + total_sent,
+                                (size_t)(bytes_read - total_sent),
+                                0);
+            if (sent <= 0) {
+                break;
+            }
+            total_sent += sent;
+        }
+    }
+
+    close(fd_r);
+    node->completed = true;
+    pthread_cond_signal(&done_cond);
+    pthread_mutex_unlock(&list_mutex);
+
+    close(node->client_fd);
+    return NULL;
+
+
+}
+
+static void *reaper_thread_fn(void *arg) {
+    (void)arg;
+
+    while (true) {
+        pthread_mutex_lock(&list_mutex);
+
+        while (true) {
+            struct client_node *np = NULL;
+            struct client_node *np_temp = NULL;
+            struct client_node *finished = NULL;
+
+            SLIST_FOREACH_SAFE(np, &head, entries, np_temp) {
+                if (np->completed) {
+                    SLIST_REMOVE(&head, np, client_node, entries);
+                    finished = np;
+                    break;
+                }
+            }
+
+            if (finished != NULL) {
+                pthread_mutex_unlock(&list_mutex);
+                pthread_join(finished->tid, NULL);
+                free(finished);
+                pthread_mutex_lock(&list_mutex);
+                continue;
+            }
+
+            if (server_stopping && SLIST_EMPTY(&head)) {
+                pthread_mutex_unlock(&list_mutex);
+                return NULL;
+            }
+
+            pthread_cond_wait(&done_cond, &list_mutex);
+        }
+    }
+}
+
+int socketfd;
 
 void sigchld_handler(int sig) {
     (void)sig; // quiet unused variable warning
     printf("Caught signal, exiting\n");
+    server_stopping = true;
 }
 
 void daemonize() {
@@ -74,22 +329,33 @@ int main(int argc, char* argv[]){
         return 1;
     }
 
-    int socketfd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    socketfd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
     if(socketfd == -1){
         freeaddrinfo(res);
         return -1;
     }
 
     // If the port is occupied
-    if (setsockopt(socketfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
-        perror("setsockopt(SO_REUSEADDR) failed");
+    if(setsockopt(socketfd, SOL_SOCKET, SO_REUSEPORT, &opt, sizeof(opt)) <0)
+    {
+        perror("setsocketopt(SO_REUSEPORT) failed");
+        freeaddrinfo(res);
         close(socketfd);
-        exit(EXIT_FAILURE);
+        return -1;
+    }
+
+    if(setsockopt(socketfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) <0)
+    {
+        perror("setsocketopt(SO_REUSEPORT) failed");
+        freeaddrinfo(res);
+        close(socketfd);
+        return -1;
     }
 
     int bind_return = bind(socketfd, res->ai_addr, res->ai_addrlen);
     if(bind_return == -1){
         freeaddrinfo(res);
+        perror("bind");
         return -1;
     }
 
@@ -125,93 +391,81 @@ int main(int argc, char* argv[]){
     char client_IP[16];
     socklen_t client_IP_len;
     client_IP_len = sizeof(client_IP);
+    int new_fd;
+
+    SLIST_INIT(&head);
 
 
-    char *buff;
-    int total_capacity_size = 1024;
-
-    int num_bytes_Rx =0;
-    int total_num_bytes=0;
-    
-
-    while(1){
-
-        int new_fd = accept(socketfd, &client_addr, & addr_size);
-        if(new_fd == -1){
-            return -1;
-        }
-
-        getnameinfo(&client_addr, addr_size, client_IP, client_IP_len, NULL, 0, AI_NUMERICHOST);
-
-        syslog(LOG_DEBUG, "Accepted connection from %s", client_IP);
-
-        buff = (char*) malloc(total_capacity_size);
-
-        int fd = open("/var/tmp/aesdsocketdata", O_RDWR | O_CREAT | O_APPEND, 0644);
-        if(fd == -1){
-            return 1;
-        }
-
-        // total_num_bytes = 0;
-
-        while(1){
-
-            num_bytes_Rx = 0;
-
-            num_bytes_Rx = recv(new_fd, (void *) buff, 1024, 0); 
-
-            if(num_bytes_Rx == 0){
-                free(buff);
-                break;
-            }
-
-            total_num_bytes += num_bytes_Rx;
-
-            if(total_num_bytes > total_capacity_size){
-                char *temp = (char *) realloc(buff, total_capacity_size + 1024);
-                if(temp == NULL){
-                    free(buff);
-                    exit(1);
-                }
-                total_capacity_size += 1024;
-                buff = temp;
-            }
-
-            write(fd, buff, num_bytes_Rx);  
-
-            if(buff[num_bytes_Rx-1] == '\n'){
-                free(buff);
-                break;
-            }
-
-    
-        }
-
-
-        close(fd);
-
-        int fd_r = open("/var/tmp/aesdsocketdata", O_RDWR | O_CREAT | O_APPEND, 0644);
-        if(fd_r == -1){
-            close(new_fd);
-            return 1;
-        }        
-
-        char* buff_read = (char*) malloc(total_capacity_size);
-
-        // printf("Number of bytes to read: %d\n", total_num_bytes);
-        
-        read(fd_r, buff_read, total_num_bytes);
-
-        // printf("Content Read back from File %s\n", buff_read);
-
-        send(new_fd, buff_read, total_num_bytes, 0);
-
-        free(buff_read);        
-        close(new_fd);
-        // syslog(LOG_DEBUG, "Closed connection from %s", client_IP);       
-        close(fd_r);  
-        
+    if (pthread_create(&timer_tid, NULL, timer_thread_fn, NULL) != 0) {
+        perror("pthread_create reaper");
+        close(socketfd);
+        return EXIT_FAILURE;
     }
+
+
+    if (pthread_create(&reaper_tid, NULL, reaper_thread_fn, NULL) != 0) {
+        perror("pthread_create reaper");
+        close(socketfd);
+        pthread_join(timer_tid, NULL);
+        return EXIT_FAILURE;
+    }
+    
+
+    while(!server_stopping){
+
+        new_fd = accept(socketfd, &client_addr, & addr_size);
+        if(new_fd == -1){
+            close(new_fd);
+            break;
+        }
+
+        struct client_node *node = malloc(sizeof(*node));
+        if(!node){
+            perror("malloc");
+            close(new_fd);
+            continue;
+        }
+
+        node->client_fd = new_fd;
+        node->client_addr = client_addr;
+        node->addr_len = addr_size;
+        node->completed = false;
+        list_add(node);
+
+        if (pthread_create(&node->tid, NULL, handle_client, node) != 0) {
+            perror("pthread_create client");
+            close(new_fd);
+
+            pthread_mutex_lock(&list_mutex);
+            SLIST_REMOVE(&head, node, client_node, entries);
+            pthread_mutex_unlock(&list_mutex);
+            free(node);
+            continue;
+        }        
+    
+    }
+
+    pthread_mutex_lock(&list_mutex);
+    pthread_cond_broadcast(&done_cond);
+    pthread_mutex_unlock(&list_mutex);
+
+    pthread_join(reaper_tid, NULL);
+    pthread_join(timer_tid, NULL);
+    // printf("Out of while Loop\n");
+    syslog(LOG_DEBUG, "Out of While Loop\n");
+    close(socketfd);
+    close(new_fd);
+
+    if(unlink("/var/tmp/aesdsocketdata") == 0){
+        printf("deleted %s\n", "/var/tmp/aesdsocketdata");
+    }
+    else
+    {
+        perror("unlink error");
+    }
+
+    pthread_mutex_destroy(&list_mutex);
+    pthread_cond_destroy(&done_cond);
 
 
     closelog();    
