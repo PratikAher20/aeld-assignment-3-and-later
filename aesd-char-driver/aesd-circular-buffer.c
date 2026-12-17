@@ -32,7 +32,41 @@ struct aesd_buffer_entry *aesd_circular_buffer_find_entry_offset_for_fpos(struct
     /**
     * TODO: implement per description
     */
+
+    size_t sum_size = 0;
+    size_t entries_checked = 0;
+    size_t total_entries = 0;
+    uint8_t index = 0;
+
+    if (!buffer || !entry_offset_byte_rtn) {
+        return NULL;
+    }
+
+    if (buffer->full) {
+        total_entries = AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED;
+    } else if (buffer->in_offs >= buffer->out_offs) {
+        total_entries = buffer->in_offs - buffer->out_offs;
+    } else {
+        total_entries = AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED - buffer->out_offs + buffer->in_offs;
+    }
+
+    index = buffer->out_offs;
+
+    while (entries_checked < total_entries) {
+        struct aesd_buffer_entry *entryptr = &buffer->entry[index];
+
+        if (char_offset < sum_size + entryptr->size) {
+            *entry_offset_byte_rtn = char_offset - sum_size;
+            return entryptr;
+        }
+
+        sum_size += entryptr->size;
+        index = (index + 1) % AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED;
+        entries_checked++;
+    }
+
     return NULL;
+
 }
 
 /**
@@ -47,6 +81,21 @@ void aesd_circular_buffer_add_entry(struct aesd_circular_buffer *buffer, const s
     /**
     * TODO: implement per description
     */
+
+    // Checking if Pointer aren't NULL
+    if (!buffer || !add_entry) {
+        return;
+    }
+
+    buffer->entry[buffer->in_offs] = *add_entry;
+    buffer->in_offs = (buffer->in_offs + 1) % AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED;
+
+    if (buffer->full) {
+        buffer->out_offs = (buffer->out_offs + 1) % AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED;
+    } else if (buffer->in_offs == buffer->out_offs) {
+        buffer->full = true;
+    }
+
 }
 
 /**
