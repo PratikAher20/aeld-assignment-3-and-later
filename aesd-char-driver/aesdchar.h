@@ -23,11 +23,20 @@
 #  define PDEBUG(fmt, args...) /* not debugging: nothing */
 #endif
 
+#include "aesd-circular-buffer.h"
+#include <linux/ioctl.h>
+
+#define MAX_WRITE_OP_LENGTH 128
+
 struct aesd_dev
 {
     /**
      * TODO: Add structure(s) and locks needed to complete assignment requirements
      */
+    struct aesd_circular_buffer* buffer;
+    struct mutex *lock;
+    char* write_buf;
+    size_t write_buf_sz;
     struct cdev cdev;     /* Char device structure      */
 };
 

@@ -87,6 +87,8 @@ void aesd_circular_buffer_add_entry(struct aesd_circular_buffer *buffer, const s
         return;
     }
 
+    const char* replaced_entry = buffer->entry[buffer->in_offs].buffptr;
+
     buffer->entry[buffer->in_offs] = *add_entry;
     buffer->in_offs = (buffer->in_offs + 1) % AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED;
 
@@ -95,6 +97,7 @@ void aesd_circular_buffer_add_entry(struct aesd_circular_buffer *buffer, const s
     } else if (buffer->in_offs == buffer->out_offs) {
         buffer->full = true;
     }
+
 
 }
 

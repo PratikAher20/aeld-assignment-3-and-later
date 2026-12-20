@@ -16,6 +16,14 @@
 
 #define BUF_SIZE 1024
 
+#define USE_AESD_CHAR_DEVICE 1
+
+#ifdef USE_AESD_CHAR_DEVICE
+#define STORE_PATH "/dev/aesdchar"
+#else
+#define STORE_PATH "/var/tmp/aesdsocketdata"
+#endif
+
 struct client_node{
     pthread_t tid;
     int client_fd;
@@ -55,9 +63,10 @@ void* timer_thread_fn(void *){
 
         pthread_mutex_lock(&list_mutex);
 
-        int fd = open("/var/tmp/aesdsocketdata", O_RDWR | O_CREAT | O_APPEND, 0644);
+        int fd = open(STORE_PATH, O_RDWR | O_CREAT | O_APPEND, 0644);
         if(fd == -1){
             pthread_mutex_unlock(&list_mutex);
+            syslog(LOG_ERR, "Failed to open file %s", STORE_PATH);
             return NULL;
         }
 
@@ -138,9 +147,10 @@ static void *handle_client(void *arg) {
 
 
     pthread_mutex_lock(&list_mutex);
-    int fd = open("/var/tmp/aesdsocketdata", O_RDWR | O_CREAT | O_APPEND, 0644);
+    int fd = open(STORE_PATH, O_RDWR | O_CREAT | O_APPEND, 0644);
     if(fd == -1){
         free(buff);
+        syslog(LOG_ERR, "Failed to open file %s with", STORE_PATH);
         pthread_mutex_unlock(&list_mutex);
         node->completed = true;
         pthread_cond_signal(&done_cond);
@@ -190,10 +200,11 @@ static void *handle_client(void *arg) {
 
     pthread_mutex_lock(&list_mutex);
 
-    int fd_r = open("/var/tmp/aesdsocketdata", O_RDONLY);
+    int fd_r = open(STORE_PATH, O_RDONLY);
     if (fd_r == -1) {
         node->completed = true;
         pthread_cond_signal(&done_cond);
+        syslog(LOG_ERR, "Failed to open file %s", STORE_PATH);
         pthread_mutex_unlock(&list_mutex);
         close(node->client_fd);
         return NULL;
@@ -395,12 +406,13 @@ int main(int argc, char* argv[]){
 
     SLIST_INIT(&head);
 
-
-    if (pthread_create(&timer_tid, NULL, timer_thread_fn, NULL) != 0) {
-        perror("pthread_create reaper");
-        close(socketfd);
-        return EXIT_FAILURE;
-    }
+    #ifndef USE_AESD_CHAR_DEVICE
+        // if (pthread_create(&timer_tid, NULL, timer_thread_fn, NULL) != 0) {
+        //     perror("pthread_create reaper");
+        //     close(socketfd);
+        //     return EXIT_FAILURE;
+        // }
+    #endif
 
 
     if (pthread_create(&reaper_tid, NULL, reaper_thread_fn, NULL) != 0) {
@@ -456,13 +468,15 @@ int main(int argc, char* argv[]){
     close(socketfd);
     close(new_fd);
 
-    if(unlink("/var/tmp/aesdsocketdata") == 0){
-        printf("deleted %s\n", "/var/tmp/aesdsocketdata");
-    }
-    else
-    {
-        perror("unlink error");
-    }
+    #ifndef USE_AESD_CHAR_DEVICE
+        if(unlink(STORE_PATH) == 0){
+            printf("deleted %s\n", STORE_PATH);
+        }
+        else
+        {
+            perror("unlink error");
+        }
+    #endif
 
     pthread_mutex_destroy(&list_mutex);
     pthread_cond_destroy(&done_cond);
