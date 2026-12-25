@@ -1,288 +1,277 @@
 /**
- * @file aesdchar.c
- * @brief Functions and data related to the AESD char driver implementation
- *
- * Based on the implementation of the "scull" device driver, found in
- * Linux Device Drivers example code.
- *
- * @author Dan Walkes
- * @date 2019-10-22
- * @copyright Copyright (c) 2019
- *
+ * @file main.c
+ * @brief aesdchar kernel character driver
+ *        Supports read, write (newline-delimited), llseek, and
+ *        AESDCHAR_IOCSEEKTO ioctl for assignment 9.
  */
 
 #include <linux/module.h>
 #include <linux/init.h>
-#include <linux/printk.h>
 #include <linux/types.h>
 #include <linux/cdev.h>
-#include <linux/fs.h> // file_operations
+#include <linux/fs.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+#include <linux/string.h>
 #include "aesdchar.h"
-int aesd_major =   0; // use dynamic major
-int aesd_minor =   0;
+#include "aesd_ioctl.h"
 
-static struct aesd_dev aesd_dev1;
-
-MODULE_AUTHOR("Pratik Aher"); /** TODO: fill in your name **/
+MODULE_AUTHOR("diferrans1");
 MODULE_LICENSE("Dual BSD/GPL");
 
-int aesd_open(struct inode *inode, struct file *filp);
-int aesd_release(struct inode *inode, struct file *filp);
-ssize_t aesd_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos);
-ssize_t aesd_write(struct file *filp, const char __user *buf, size_t count, loff_t *f_pos);
-void aesd_cleanup_module(void);
+static int aesdchar_major = 0;
+static int aesdchar_minor = 0;
+struct aesd_dev aesd_device;
 
-int aesd_open(struct inode *inode, struct file *filp)
+/* Sum of all bytes stored in the circular buffer */
+static size_t buffer_total_size(struct aesd_circular_buffer *buf)
 {
-    PDEBUG("open");
-
-    struct aesd_dev* dev;
-
-    dev = container_of(inode->i_cdev, struct aesd_dev, cdev);
-    
-	filp->private_data = dev;
-	return 0;          /* success */
+    uint8_t i;
+    size_t total = 0;
+    struct aesd_buffer_entry *entry;
+    AESD_CIRCULAR_BUFFER_FOREACH(entry, buf, i)
+        total += entry->size;
+    return total;
 }
 
-int aesd_release(struct inode *inode, struct file *filp)
+int aesdchar_open(struct inode *inode, struct file *filp)
 {
-    PDEBUG("release");
-    
+    filp->private_data = container_of(inode->i_cdev, struct aesd_dev, cdev);
     return 0;
 }
 
-ssize_t aesd_read(struct file *filp, char __user *buf, size_t count,
-                loff_t *f_pos)
+int aesdchar_release(struct inode *inode, struct file *filp)
 {
+    return 0;
+}
+
+ssize_t aesdchar_read(struct file *filp, char __user *buf,
+                      size_t count, loff_t *f_pos)
+{
+    struct aesd_dev *dev = filp->private_data;
+    size_t entry_offset;
+    struct aesd_buffer_entry *entry;
     ssize_t retval = 0;
-    PDEBUG("read %zu bytes with offset %lld",count,*f_pos);
-    
-    size_t entry_count, index;
-    struct aesd_buffer_entry* entry;
-    struct aesd_dev* dev = filp->private_data;
 
-    if (*f_pos) {
-        return 0;
-    }
+    if (mutex_lock_interruptible(&dev->lock))
+        return -ERESTARTSYS;
 
-    mutex_lock(dev->lock);
+    entry = aesd_circular_buffer_find_entry_offset_for_fpos(
+                &dev->buffer, *f_pos, &entry_offset);
+    if (!entry)
+        goto out;
 
-    char *kern_buf = kmalloc(count, GFP_KERNEL);
-    if (!kern_buf) {
-        PDEBUG("Failed to allocate kernel buffer");
-        mutex_unlock(dev->lock);
-        return -ENOMEM;
-    }
+    /* Clamp to end of this entry */
+    if (count > entry->size - entry_offset)
+        count = entry->size - entry_offset;
 
-    // Zeroing out the newly allocated kernel memory
-    memset(kern_buf, 0, count);
-
-    if (!dev->buffer->full) {
-        entry_count = (AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED + dev->buffer->in_offs - dev->buffer->out_offs) % AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED;
-    } else {
-        entry_count = AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED;
-    }
-
-    retval = 0;
-
-    // Filling the kernel buffer.
-    for (size_t i = 0; i < entry_count; i += 1) {
-        index = (dev->buffer->out_offs + i) % AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED;
-        entry = &dev->buffer->entry[index];
-
-        PDEBUG("Reading entry %zu: %s (%zu bytes)", index, entry->buffptr, entry->size);
-
-        if (retval + entry->size > count) {
-            memcpy(kern_buf+retval, entry->buffptr, count - retval);
-            retval = count;
-            break;
-        } else {
-            memcpy(kern_buf+retval, entry->buffptr, entry->size);
-            retval += entry->size;
-        }
-    }
-
-    PDEBUG("Kernel buffer: %s (%zu bytes)", kern_buf, retval);
-
-    // Copying the data from kernel space to user space.
-    if (copy_to_user(buf, kern_buf, count)) {
+    if (copy_to_user(buf, entry->buffptr + entry_offset, count)) {
         retval = -EFAULT;
+        goto out;
     }
 
-    if (retval > 0) {
-        *f_pos += retval;
-    }
-
-    kfree(kern_buf);
-    mutex_unlock(dev->lock);
-    
-
+    *f_pos += count;
+    retval  = count;
+out:
+    mutex_unlock(&dev->lock);
     return retval;
 }
 
-ssize_t aesd_write(struct file *filp, const char __user *buf, size_t count,
-                loff_t *f_pos)
+ssize_t aesdchar_write(struct file *filp, const char __user *buf,
+                       size_t count, loff_t *f_pos)
 {
-
-    PDEBUG("write %zu bytes with offset %lld",count,*f_pos);
-    
     struct aesd_dev *dev = filp->private_data;
-    struct aesd_buffer_entry* entry;
+    char *kbuf;
+    char *newline;
+    ssize_t retval;
 
-    mutex_lock(dev->lock);
+    kbuf = kmalloc(count, GFP_KERNEL);
+    if (!kbuf)
+        return -ENOMEM;
 
-    // Copying data from userspace to kernel space
-    if (copy_from_user(dev->write_buf + dev->write_buf_sz, buf, count)) {
-        kfree(entry->buffptr);
-        kfree(entry);
-        mutex_unlock(dev->lock);
+    if (copy_from_user(kbuf, buf, count)) {
+        kfree(kbuf);
         return -EFAULT;
     }
 
-    dev->write_buf_sz += count;
-
-    // Handling partial write case
-    if (dev->write_buf[dev->write_buf_sz - 1] != '\n') {
-        mutex_unlock(dev->lock);
-        return count;
+    if (mutex_lock_interruptible(&dev->lock)) {
+        kfree(kbuf);
+        return -ERESTARTSYS;
     }
 
-    // If newline is received.
-    // Create a buffer entry in driver.
-    entry = kmalloc(sizeof(struct aesd_buffer_entry), GFP_KERNEL);
-    if (!entry) {
-        mutex_unlock(dev->lock);
+    /* Append received bytes to the pending accumulator */
+    dev->pending = krealloc(dev->pending, dev->pending_len + count, GFP_KERNEL);
+    if (!dev->pending) {
+        kfree(kbuf);
+        mutex_unlock(&dev->lock);
         return -ENOMEM;
     }
+    memcpy(dev->pending + dev->pending_len, kbuf, count);
+    dev->pending_len += count;
+    kfree(kbuf);
 
-    // Allocating memory for driver buffer
-    entry->buffptr = kmalloc(dev->write_buf_sz, GFP_KERNEL);
-    entry->size = dev->write_buf_sz;
+    /* Commit every newline-terminated command found in pending */
+    while ((newline = memchr(dev->pending, '\n', dev->pending_len)) != NULL) {
+        size_t entry_len = (size_t)(newline - dev->pending) + 1;
+        char *entry_buf  = kmalloc(entry_len, GFP_KERNEL);
+        if (!entry_buf) {
+            mutex_unlock(&dev->lock);
+            return -ENOMEM;
+        }
+        memcpy(entry_buf, dev->pending, entry_len);
 
-    if (!entry->buffptr) {
-        kfree(entry);
-        mutex_unlock(dev->lock);
-        return -ENOMEM;
+        struct aesd_buffer_entry new_entry = {
+            .buffptr = entry_buf,
+            .size    = entry_len
+        };
+
+        /* If the buffer is full the oldest slot will be overwritten; free it. */
+        if (dev->buffer.full)
+            kfree((void *)dev->buffer.entry[dev->buffer.in_offs].buffptr);
+
+        aesd_circular_buffer_add_entry(&dev->buffer, &new_entry);
+
+        /* Shift remaining bytes to the front of pending */
+        size_t remaining = dev->pending_len - entry_len;
+        if (remaining > 0) {
+            memmove(dev->pending, dev->pending + entry_len, remaining);
+            dev->pending_len = remaining;
+        } else {
+            kfree(dev->pending);
+            dev->pending     = NULL;
+            dev->pending_len = 0;
+        }
     }
 
-    // Copying the data from kernel space to driver.
-    memcpy((char *)entry->buffptr, dev->write_buf, dev->write_buf_sz);
-    dev->write_buf_sz = 0;
-
-    // If the buffer is full, then kfree the memory allocated by the replaced entry.
-    if (dev->buffer->full) {
-        struct aesd_buffer_entry* old_entry = &dev->buffer->entry[dev->buffer->out_offs];
-        kfree((void*)old_entry->buffptr);
-    }
-
-    PDEBUG("Adding entry to circular buffer: %s (%zu bytes)", entry->buffptr, entry->size);
-
-    aesd_circular_buffer_add_entry(dev->buffer, entry);
-
-    PDEBUG("Buf in_offs, out_offs: %d, %d", dev->buffer->in_offs, dev->buffer->out_offs);
-    
-    mutex_unlock(dev->lock);
-
-    return count;
+    retval = count;
+    mutex_unlock(&dev->lock);
+    return retval;
 }
-struct file_operations aesd_fops = {
-    .owner =    THIS_MODULE,
-    .read =     aesd_read,
-    .write =    aesd_write,
-    .open =     aesd_open,
-    .release =  aesd_release,
+
+loff_t aesdchar_llseek(struct file *filp, loff_t offset, int whence)
+{
+    struct aesd_dev *dev = filp->private_data;
+    loff_t size;
+
+    mutex_lock(&dev->lock);
+    size = (loff_t)buffer_total_size(&dev->buffer);
+    mutex_unlock(&dev->lock);
+
+    return fixed_size_llseek(filp, offset, whence, size);
+}
+
+long aesdchar_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+    struct aesd_dev *dev = filp->private_data;
+    struct aesd_seekto seekto;
+    loff_t new_pos = 0;
+    uint8_t i;
+    uint8_t idx;
+
+    if (_IOC_TYPE(cmd) != AESD_IOC_MAGIC)
+        return -ENOTTY;
+    if (_IOC_NR(cmd) > AESDCHAR_IOC_MAXNR)
+        return -ENOTTY;
+
+    switch (cmd) {
+    case AESDCHAR_IOCSEEKTO:
+        if (copy_from_user(&seekto, (struct aesd_seekto __user *)arg,
+                           sizeof(seekto)))
+            return -EFAULT;
+
+        if (mutex_lock_interruptible(&dev->lock))
+            return -ERESTARTSYS;
+
+        if (seekto.write_cmd >= AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED) {
+            mutex_unlock(&dev->lock);
+            return -EINVAL;
+        }
+
+        /* Walk the in-order entries to compute the absolute byte offset */
+        idx = dev->buffer.out_offs;
+        for (i = 0; i < seekto.write_cmd; i++) {
+            if (!dev->buffer.entry[idx].buffptr) {
+                mutex_unlock(&dev->lock);
+                return -EINVAL;
+            }
+            new_pos += (loff_t)dev->buffer.entry[idx].size;
+            idx = (idx + 1) % AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED;
+        }
+
+        if (!dev->buffer.entry[idx].buffptr ||
+            seekto.write_cmd_offset >= dev->buffer.entry[idx].size) {
+            mutex_unlock(&dev->lock);
+            return -EINVAL;
+        }
+
+        new_pos     += (loff_t)seekto.write_cmd_offset;
+        filp->f_pos  = new_pos;
+        mutex_unlock(&dev->lock);
+        return 0;
+
+    default:
+        return -ENOTTY;
+    }
+}
+
+static const struct file_operations aesdchar_fops = {
+    .owner          = THIS_MODULE,
+    .open           = aesdchar_open,
+    .release        = aesdchar_release,
+    .read           = aesdchar_read,
+    .write          = aesdchar_write,
+    .llseek         = aesdchar_llseek,
+    .unlocked_ioctl = aesdchar_ioctl,
 };
 
-static int aesd_setup_cdev(struct aesd_dev *dev)
+static int aesdchar_setup_cdev(struct aesd_dev *dev)
 {
-    int err, devno = MKDEV(aesd_major, aesd_minor);
-
-    cdev_init(&dev->cdev, &aesd_fops);
+    int err;
+    dev_t devno = MKDEV(aesdchar_major, aesdchar_minor);
+    cdev_init(&dev->cdev, &aesdchar_fops);
     dev->cdev.owner = THIS_MODULE;
-    dev->cdev.ops = &aesd_fops;
-    err = cdev_add (&dev->cdev, devno, 1);
-    if (err) {
-        printk(KERN_ERR "Error %d adding aesd cdev", err);
-    }
+    err = cdev_add(&dev->cdev, devno, 1);
+    if (err)
+        printk(KERN_ERR "aesdchar: cdev_add failed (%d)\n", err);
     return err;
 }
 
-
-
-int aesd_init_module(void)
+static int __init aesdchar_init_module(void)
 {
     dev_t dev = 0;
     int result;
-    result = alloc_chrdev_region(&dev, aesd_minor, 1,
-            "aesdchar");
-    aesd_major = MAJOR(dev);
+
+    result = alloc_chrdev_region(&dev, aesdchar_minor, 1, "aesdchar");
     if (result < 0) {
-        printk(KERN_WARNING "Can't get major %d\n", aesd_major);
+        printk(KERN_WARNING "aesdchar: can't get major number\n");
         return result;
     }
-    memset(&aesd_dev1,0,sizeof(struct aesd_dev));
+    aesdchar_major = MAJOR(dev);
 
-    // Memory allocation for circular buffer
-    aesd_dev1.buffer = kmalloc(sizeof(struct aesd_circular_buffer), GFP_KERNEL);
-    if (!aesd_dev1.buffer) {
-        aesd_cleanup_module();
-        return -ENOMEM;
-    }
+    memset(&aesd_device, 0, sizeof(aesd_device));
+    mutex_init(&aesd_device.lock);
+    aesd_circular_buffer_init(&aesd_device.buffer);
 
-    // Initialization of circular buffer
-    aesd_circular_buffer_init(aesd_dev1.buffer);
-
-    // Memory allocation for lock
-    aesd_dev1.lock = kmalloc(sizeof(struct mutex), GFP_KERNEL);
-    if (!aesd_dev1.lock) {
-        aesd_cleanup_module();
-        return -ENOMEM;
-    }
-
-    // Initialization of the lock
-    mutex_init(aesd_dev1.lock);
-
-    // Memory allocation for write buffer
-    aesd_dev1.write_buf = kmalloc(MAX_WRITE_OP_LENGTH, GFP_KERNEL);
-
-    if (!aesd_dev1.write_buf) {
-        aesd_cleanup_module();
-        return -ENOMEM;
-    }
-    
-    result = aesd_setup_cdev(&aesd_dev1);
-
-    if( result ) {
+    result = aesdchar_setup_cdev(&aesd_device);
+    if (result)
         unregister_chrdev_region(dev, 1);
-    }
+
     return result;
-
 }
 
-void aesd_cleanup_module(void)
+static void __exit aesdchar_cleanup_module(void)
 {
-    dev_t devno = MKDEV(aesd_major, aesd_minor);
+    uint8_t i;
+    struct aesd_buffer_entry *entry;
 
-    cdev_del(&aesd_dev1.cdev);
+    cdev_del(&aesd_device.cdev);
+    unregister_chrdev_region(MKDEV(aesdchar_major, aesdchar_minor), 1);
 
-    if(aesd_dev1.lock){
-        mutex_destroy(aesd_dev1.lock);
-        kfree(aesd_dev1.lock);
-    }
+    AESD_CIRCULAR_BUFFER_FOREACH(entry, &aesd_device.buffer, i)
+        kfree((void *)entry->buffptr);
 
-    if(aesd_dev1.buffer){
-        kfree(aesd_dev1.buffer);
-    }
-
-    if(aesd_dev1.write_buf){
-        kfree(aesd_dev1.write_buf);
-    }
-
-
-    unregister_chrdev_region(devno, 1);
+    kfree(aesd_device.pending);
 }
 
-
-
-module_init(aesd_init_module);
-module_exit(aesd_cleanup_module);
+module_init(aesdchar_init_module);
+module_exit(aesdchar_cleanup_module);

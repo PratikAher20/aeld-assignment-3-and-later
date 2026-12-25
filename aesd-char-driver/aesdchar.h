@@ -35,10 +35,12 @@ struct aesd_dev
     /**
      * TODO: Add structure(s) and locks needed to complete assignment requirements
      */
-    struct aesd_circular_buffer* buffer;
-    struct mutex *lock;
-    char* write_buf;
-    size_t write_buf_sz;
+    struct aesd_circular_buffer buffer;
+    struct mutex lock;
+//     char* write_buf;
+//     size_t write_buf_sz;
+    char *pending;
+    size_t pending_len;
     struct cdev cdev;     /* Char device structure      */
 };
 
